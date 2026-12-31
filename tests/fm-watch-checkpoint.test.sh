@@ -290,6 +290,31 @@ SH
   pass "checkpoint preserves watcher environment for registered custom checks"
 }
 
+test_registered_check_reading_stdin_does_not_block() {
+  local home out status
+  home=$(make_home check-stdin)
+  out="$home/out.txt"
+  cat > "$home/state/stdin-check.check.sh" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+printf 'stdin check finished\n'
+SH
+  chmod 0700 "$home/state/stdin-check.check.sh"
+  FM_HOME="$home" "$ROOT/bin/fm-check-register.sh" stdin-check >/dev/null \
+    || fail "could not register stdin-reading check"
+  # Holding both ends of the pipe open gives the watcher a stdin that never
+  # delivers data or end of file, as an idle terminal does.
+  mkfifo "$home/stdin"
+  exec 7<>"$home/stdin"
+  status=0
+  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_CHECK_TIMEOUT=5 \
+    "$CHECKPOINT" --seconds 20 <&7 >"$out" 2>"$home/err.txt" || status=$?
+  exec 7>&-
+  expect_code 0 "$status" "stdin check checkpoint exit"
+  assert_contains "$(cat "$out")" "stdin check finished" "a check reading stdin blocked until its timeout"
+  pass "a registered check that reads stdin does not block on the watcher's stdin"
+}
+
 test_existing_singleton_watcher_is_not_success() {
   local home out err status
   home=$(make_home singleton)
@@ -429,6 +454,7 @@ test_never_announced_recovery_is_announced_once
 test_queue_append_during_checkpoint_still_resurfaces
 test_signal_passes_through_and_exits_zero
 test_registered_check_uses_preserved_watcher_environment
+test_registered_check_reading_stdin_does_not_block
 test_existing_singleton_watcher_is_not_success
 test_host_checkpoint_bounds_the_park_by_posture
 test_host_checkpoint_passes_a_handback_and_reports_a_stand_down
